@@ -9,6 +9,7 @@ from typing import Callable, Optional
 
 import pandas as pd
 
+from .chaves import extrair_chaves
 from .storage import FiscalStorage
 from .xml_processor import parse_xml_document, save_xml_organized
 
@@ -40,7 +41,7 @@ def extrair_chaves_e_numeros_planilha(path: str | Path) -> tuple[set[str], set[s
     ext = p.suffix.lower()
     if ext in (".txt", ".csv"):
         text = p.read_text(encoding="utf-8", errors="ignore")
-        chaves.update(re.findall(r"\b\d{44}\b", text))
+        chaves.update(extrair_chaves(text))
         if ext == ".csv":
             try:
                 df = pd.read_csv(p, dtype=str, sep=None, engine="python")
