@@ -455,3 +455,26 @@ def test_108_no_download_nao_chama_a_empresa_seguinte(tmp_path, monkeypatch):
 
     assert chamadas == [NFCE_SP]
     assert storage.contar_fila("sae", outro)["pendente"] == 1
+
+
+# ---- revisão final ----
+
+
+def test_segundo_worker_nao_roda_enquanto_o_primeiro_detem_a_trava(tmp_path, monkeypatch):
+    storage, chamadas, _ = _montar_dl(tmp_path, monkeypatch, [_dl()])
+    _fila(storage, NFCE_SP)
+    trava = nfce_sae_worker._TRAVA_EXECUCAO
+    assert trava.acquire(blocking=False)
+    try:
+        _resumo, logs = _rodar(_baixador(storage, tmp_path))
+    finally:
+        trava.release()
+
+    assert chamadas == []
+    assert ("WARN", "Já existe uma execução do SAE em andamento.") in logs
+    assert storage.contar_fila("sae", CNPJ_EMPRESA)["pendente"] == 1
+
+    _rodar(_baixador(storage, tmp_path))
+
+    assert chamadas == [NFCE_SP]
+    assert storage.contar_fila("sae", CNPJ_EMPRESA)["baixado"] == 1

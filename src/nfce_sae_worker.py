@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -29,6 +30,8 @@ ROTA_SAE = "sae"
 # Defeito de montagem da requisição: encerra a execução e registra a resposta completa.
 CSTAT_DEFEITO_REQUISICAO = frozenset({"215", "587", "588", "404", "402", "102", "103", "201", "202"})
 _CSTAT_SUCESSO = frozenset({"100", "101", "107", "200"})
+# Uma execução do SAE por processo: o limite de cadência é por IP, e duas em paralelo o dobrariam.
+_TRAVA_EXECUCAO = threading.Lock()
 
 
 def _agora() -> datetime:
@@ -89,9 +92,15 @@ class NfceSaeWorker(QThread):
 
     # ---- execução ----
     def run(self) -> None:
+        adquiriu = _TRAVA_EXECUCAO.acquire(blocking=False)
         try:
+            if not adquiriu:
+                self.log_msg.emit("WARN", "Já existe uma execução do SAE em andamento.")
+                return
             self._executar()
         finally:
+            if adquiriu:
+                _TRAVA_EXECUCAO.release()
             self.finished_summary.emit(self.summary)
 
     def _executar(self) -> None:
