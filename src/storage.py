@@ -10,7 +10,7 @@ import sys
 from ctypes import wintypes
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 import pandas as pd
 
@@ -163,6 +163,23 @@ class FiscalStorage:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_rate_lookup ON sefaz_rate_log(cnpj, ambiente, servico, tipo_consulta, queried_at);
+
+                CREATE TABLE IF NOT EXISTS fila_download (
+                    chave TEXT NOT NULL,
+                    ambiente INTEGER NOT NULL,
+                    empresa_cnpj TEXT NOT NULL,
+                    modelo TEXT NOT NULL,
+                    rota TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    origem TEXT NOT NULL,
+                    tentativas INTEGER NOT NULL DEFAULT 0,
+                    c_stat TEXT DEFAULT '',
+                    detalhe TEXT DEFAULT '',
+                    criado_em TEXT NOT NULL,
+                    atualizado_em TEXT NOT NULL,
+                    PRIMARY KEY (chave, ambiente)
+                );
+                CREATE INDEX IF NOT EXISTS idx_fila_status ON fila_download(rota, empresa_cnpj, status);
                 """
             )
             # Migração incremental caso o banco tenha sido criado em versão anterior
@@ -513,6 +530,90 @@ class FiscalStorage:
                 }
             )
         return result
+
+    # ---- Fila persistente de download ----
+    def enfileirar(
+        self,
+        chaves: Iterable[str],
+        empresa_cnpj: str,
+        ambiente: int,
+        modelo: str,
+        rota: str,
+        origem: str,
+    ) -> int:
+        """Insere chaves como pendentes, ignorando as que já existem. Devolve quantas entraram."""
+        agora = datetime.now(timezone.utc).isoformat()
+        entraram = 0
+        with self._connect() as conn:
+            for chave in chaves:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO fila_download "
+                    "(chave, ambiente, empresa_cnpj, modelo, rota, status, origem, criado_em, atualizado_em) "
+                    "VALUES (?, ?, ?, ?, ?, 'pendente', ?, ?, ?)",
+                    (chave, int(ambiente), empresa_cnpj, modelo, rota, origem, agora, agora),
+                )
+                entraram += cur.rowcount
+        return entraram
+
+    def proximas_pendentes(
+        self, rota: str, empresa_cnpj: str, ambiente: int, limite: int = 200
+    ) -> list[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT chave FROM fila_download "
+                "WHERE rota = ? AND empresa_cnpj = ? AND ambiente = ? AND status = 'pendente' "
+                "ORDER BY criado_em ASC, chave ASC LIMIT ?",
+                (rota, empresa_cnpj, int(ambiente), int(limite)),
+            ).fetchall()
+            return [str(r["chave"]) for r in rows]
+
+    def marcar_fila(
+        self, chave: str, ambiente: int, status: str, c_stat: str = "", detalhe: str = ""
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE fila_download SET status = ?, c_stat = ?, detalhe = ?, "
+                "tentativas = tentativas + 1, atualizado_em = ? WHERE chave = ? AND ambiente = ?",
+                (status, c_stat, detalhe, datetime.now(timezone.utc).isoformat(), chave, int(ambiente)),
+            )
+
+    def contar_fila(self, rota: str, empresa_cnpj: str = "") -> dict[str, int]:
+        sql = "SELECT status, COUNT(*) AS n FROM fila_download WHERE rota = ?"
+        params: list[Any] = [rota]
+        if empresa_cnpj:
+            sql += " AND empresa_cnpj = ?"
+            params.append(empresa_cnpj)
+        sql += " GROUP BY status"
+        totais = {"pendente": 0, "baixado": 0, "fora_prazo": 0, "erro": 0}
+        with self._connect() as conn:
+            for r in conn.execute(sql, params).fetchall():
+                totais[str(r["status"])] = int(r["n"])
+        return totais
+
+    def listar_fila(
+        self, rota: str, empresa_cnpj: str = "", status: str = "", limite: int = 2000
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM fila_download WHERE rota = ?"
+        params: list[Any] = [rota]
+        if empresa_cnpj:
+            sql += " AND empresa_cnpj = ?"
+            params.append(empresa_cnpj)
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+        sql += " ORDER BY atualizado_em DESC, criado_em DESC, chave DESC LIMIT ?"
+        params.append(int(limite))
+        with self._connect() as conn:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def reabrir_erros(self, rota: str, empresa_cnpj: str = "") -> int:
+        sql = "UPDATE fila_download SET status = 'pendente', atualizado_em = ? WHERE rota = ? AND status = 'erro'"
+        params: list[Any] = [datetime.now(timezone.utc).isoformat(), rota]
+        if empresa_cnpj:
+            sql += " AND empresa_cnpj = ?"
+            params.append(empresa_cnpj)
+        with self._connect() as conn:
+            return conn.execute(sql, params).rowcount
 
     # ---- Catálogo de Documentos + XML em SQLite ----
     def upsert_documento(
