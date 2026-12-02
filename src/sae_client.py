@@ -48,6 +48,7 @@ class DownloadResponse:
     dh_inc: str
     eventos: list[SaeEvento] = field(default_factory=list)
     raw_xml: str = ""
+    eventos_ignorados: int = 0  # grupos procEventoNFe que vieram sem o elemento evento
 
 
 def _envelope(ns_wsdl: str, corpo: str) -> bytes:
@@ -158,10 +159,12 @@ def parse_download_response(xml: bytes | str) -> DownloadResponse:
     nfe = _filho(nfe_proc, "NFe")
 
     eventos: list[SaeEvento] = []
+    eventos_ignorados = 0
     if proc is not None:
         for pe in proc.xpath("./*[local-name()='procEventoNFe']"):
             evento = _filho(pe, "evento")
             if evento is None:
+                eventos_ignorados += 1
                 continue
             eventos.append(
                 SaeEvento(
@@ -181,6 +184,7 @@ def parse_download_response(xml: bytes | str) -> DownloadResponse:
         dh_inc=_texto(nfe_proc, "dhInc"),
         eventos=eventos,
         raw_xml=raw,
+        eventos_ignorados=eventos_ignorados,
     )
 
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
+import re
 
 import pytest
 from lxml import etree
@@ -24,12 +26,12 @@ _ENVELOPE = (
 )
 
 
-def _nfe(chave: str) -> str:
+def _nfe(chave: str, emitente: str = CNPJ_EMPRESA) -> str:
     return (
         f'<NFe xmlns="{NS}"><infNFe Id="NFe{chave}" versao="4.00">'
         "<ide><cUF>35</cUF><mod>65</mod><serie>1</serie><nNF>123</nNF>"
         "<dhEmi>2026-10-01T09:59:00-03:00</dhEmi><tpNF>1</tpNF></ide>"
-        f"<emit><CNPJ>{CNPJ_EMPRESA}</CNPJ><xNome>Empresa Teste</xNome></emit>"
+        f"<emit><CNPJ>{emitente}</CNPJ><xNome>Empresa Teste</xNome></emit>"
         "<total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe>"
         f'<Signature xmlns="{NS_DS}"><SignedInfo><Reference URI="#NFe{chave}"/></SignedInfo>'
         "<SignatureValue>AAAA</SignatureValue>"
@@ -52,17 +54,26 @@ def _evento(chave: str) -> str:
     )
 
 
-def _ret_download_assinado(chave: str, eventos: int = 0, com_nfe: bool = True) -> bytes:
+def _ret_download_assinado(
+    chave: str,
+    eventos: int = 0,
+    com_nfe: bool = True,
+    n_prot: str = "135260000001234",
+    emitente: str = CNPJ_EMPRESA,
+    filho_evento: str | None = None,
+) -> bytes:
+    """Resposta 200 do SAE. `filho_evento`, se dado, substitui o elemento `evento` de cada procEventoNFe."""
     proc = ""
     if com_nfe:
         proc += (
             '<nfeProc versao="4.00"><dhInc>2026-10-01T10:00:00-03:00</dhInc>'
-            f"<nProt>135260000001234</nProt>{_nfe(chave)}</nfeProc>"
+            f"<nProt>{n_prot}</nProt>{_nfe(chave, emitente)}</nfeProc>"
         )
     for i in range(eventos):
+        filho = _evento(chave) if filho_evento is None else filho_evento
         proc += (
             f'<procEventoNFe versao="1.00"><dhInc>2026-10-02T11:00:0{i}-03:00</dhInc>'
-            f"<nProt>135260000005678</nProt>{_evento(chave)}</procEventoNFe>"
+            f"<nProt>135260000005678</nProt>{filho}</procEventoNFe>"
         )
     corpo = (
         f'<retNfceDownloadXML xmlns="{NS}" versao="1.00"><tpAmb>1</tpAmb>'
@@ -110,3 +121,29 @@ def test_evento_montado_passa_pelo_leitor():
 def test_sem_nfe_levanta_erro():
     with pytest.raises(ValueError, match="resposta sem NFe"):
         montar_nfe_proc(parse_download_response(_ret_download_assinado(NFCE_SP, com_nfe=False)), NFCE_SP)
+
+
+def test_sem_nprot_ou_dhinc_levanta_erro():
+    resp = parse_download_response(_ret_download_assinado(NFCE_SP, eventos=1))
+    evento = resp.eventos[0]
+    with pytest.raises(ValueError, match="^resposta sem nProt$"):
+        montar_nfe_proc(dataclasses.replace(resp, n_prot=""), NFCE_SP)
+    with pytest.raises(ValueError, match="^resposta sem dhInc$"):
+        montar_nfe_proc(dataclasses.replace(resp, dh_inc=""), NFCE_SP)
+    with pytest.raises(ValueError, match="^evento sem nProt$"):
+        montar_proc_evento(dataclasses.replace(evento, n_prot=""), resp.tp_amb, resp.ver_aplic)
+    with pytest.raises(ValueError, match="^evento sem dhInc$"):
+        montar_proc_evento(dataclasses.replace(evento, dh_inc=""), resp.tp_amb, resp.ver_aplic)
+
+
+def test_evento_sem_infevento_levanta_erro():
+    resp = parse_download_response(_ret_download_assinado(NFCE_SP, eventos=1))
+    evento = resp.eventos[0]
+    sem_inf = dataclasses.replace(evento, evento_xml=f'<evento xmlns="{NS}" versao="1.00"/>'.encode())
+    with pytest.raises(ValueError, match="^evento sem infEvento$"):
+        montar_proc_evento(sem_inf, resp.tp_amb, resp.ver_aplic)
+    # campos copiados do infEvento que não podem vir vazios
+    for campo in ("chNFe", "tpEvento"):
+        xml = re.sub(rf"<{campo}>[^<]*</{campo}>".encode(), f"<{campo}></{campo}>".encode(), evento.evento_xml)
+        with pytest.raises(ValueError, match=f"^evento sem {campo}$"):
+            montar_proc_evento(dataclasses.replace(evento, evento_xml=xml), resp.tp_amb, resp.ver_aplic)

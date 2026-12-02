@@ -406,19 +406,42 @@ class NfceSaeWorker(QThread):
         self.fila_atualizada.emit()
 
     def _gravar_nota(self, resp: DownloadResponse, chave: str, cnpj: str, ambiente: int) -> int:
-        """Grava a NFC-e, seus eventos e a resposta bruta. Devolve o número de eventos gravados."""
-        xml = montar_nfe_proc(resp, chave)
-        parsed = parse_xml_document(xml, empresa_cnpj=cnpj, schema="sae_nfce")
-        self._gravar_documento(xml, parsed, cnpj, ambiente)
-        for evento in resp.eventos:
-            xml_evento = montar_proc_evento(evento, resp.tp_amb, resp.ver_aplic)
-            parsed_evento = parse_xml_document(xml_evento, empresa_cnpj=cnpj, schema="sae_nfce")
-            self._gravar_documento(xml_evento, parsed_evento, cnpj, ambiente)
-        mes = (parsed.dh_emi or "")[:7] or "sem_data"
+        """Grava a resposta bruta, confere a resposta e só então grava a NFC-e e seus eventos.
+
+        Devolve o número de eventos gravados. Levanta ValueError se a resposta não confere;
+        nesse caso nenhum documento é gravado (só a bruta).
+        """
+        # 1. a bruta primeiro, para existir também quando a nota falhar (mês tirado da chave)
+        mes = f"20{chave[2:4]}-{chave[4:6]}"
         pasta = self.output_dir / cnpj / "SAE_Bruto" / mes
         pasta.mkdir(parents=True, exist_ok=True)
         (pasta / f"{chave}.xml").write_bytes(resp.raw_xml.encode("utf-8"))
-        return len(resp.eventos)
+
+        # 2. evento que não foi reconhecido pode ser um cancelamento: não grava como autorizada
+        if resp.eventos_ignorados > 0:
+            raise ValueError("procEventoNFe sem elemento evento")
+
+        # 3. monta e lê tudo antes de gravar qualquer documento
+        xml = montar_nfe_proc(resp, chave)
+        parsed = parse_xml_document(xml, empresa_cnpj=cnpj, schema="sae_nfce")
+        eventos = []
+        for evento in resp.eventos:
+            xml_evento = montar_proc_evento(evento, resp.tp_amb, resp.ver_aplic)
+            eventos.append((xml_evento, parse_xml_document(xml_evento, empresa_cnpj=cnpj, schema="sae_nfce")))
+
+        # 4. confere com a chave pedida e com a empresa
+        if parsed.chave != chave:
+            raise ValueError("NFe devolvida tem chave diferente da pedida")
+        if parsed.categoria != "NFCe_Saida":
+            raise ValueError("NFe devolvida não é NFC-e de emissão própria da empresa")
+        if any(parsed_evento.chave != chave for _xml, parsed_evento in eventos):
+            raise ValueError("evento de outra chave")
+
+        # 5. só então grava os arquivos e o catálogo
+        self._gravar_documento(xml, parsed, cnpj, ambiente)
+        for xml_evento, parsed_evento in eventos:
+            self._gravar_documento(xml_evento, parsed_evento, cnpj, ambiente)
+        return len(eventos)
 
     def _gravar_documento(self, xml: bytes, parsed, cnpj: str, ambiente: int) -> None:
         caminho = save_xml_organized(xml, parsed, self.output_dir, cnpj, estrutura_pastas=self.estrutura_pastas)

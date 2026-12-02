@@ -202,9 +202,12 @@ def test_defeito_de_requisicao_na_listagem_encerra(tmp_path, monkeypatch):
 # ---- Task 8: download, recuo do 656 e erros ----
 
 
-def _dl(c_stat: str = "200", chave: str = NFCE_SP, eventos: int = 0, com_nfe: bool = True) -> DownloadResponse:
+def _dl(
+    c_stat: str = "200", chave: str = NFCE_SP, eventos: int = 0, com_nfe: bool = True, **variacoes
+) -> DownloadResponse:
+    """`variacoes` vão para `_ret_download_assinado` (n_prot, emitente, filho_evento)."""
     if c_stat == "200":
-        return parse_download_response(_ret_download_assinado(chave, eventos, com_nfe))
+        return parse_download_response(_ret_download_assinado(chave, eventos, com_nfe, **variacoes))
     return DownloadResponse(c_stat, "motivo", "1", "SP_NFCE_1.0", None, "", "", [], "<raw/>")
 
 
@@ -478,3 +481,53 @@ def test_segundo_worker_nao_roda_enquanto_o_primeiro_detem_a_trava(tmp_path, mon
 
     assert chamadas == [NFCE_SP]
     assert storage.contar_fila("sae", CNPJ_EMPRESA)["baixado"] == 1
+
+
+def _baixar_uma_com_erro(tmp_path, monkeypatch, resposta: DownloadResponse, detalhe: str) -> None:
+    """Baixa NFCE_SP com `resposta` e confere: erro com o detalhe, nada no catálogo, bruta guardada."""
+    storage, _chamadas, _ = _montar_dl(tmp_path, monkeypatch, [resposta])
+    _fila(storage, NFCE_SP)
+    resumo, _logs = _rodar(_baixador(storage, tmp_path))
+
+    linha = storage.listar_fila("sae", status="erro")[0]
+    assert (linha["chave"], linha["detalhe"]) == (NFCE_SP, detalhe)
+    assert storage.contar_fila("sae", CNPJ_EMPRESA)["erro"] == 1
+    assert not storage.has_full_xml(NFCE_SP)
+    assert storage.list_documentos(empresa_cnpj=CNPJ_EMPRESA) == []
+    assert (tmp_path / "out" / CNPJ_EMPRESA / "SAE_Bruto" / "2026-10" / f"{NFCE_SP}.xml").is_file()
+    assert resumo["Erros"] == 1 and resumo["NFCe_Saida"] == 0
+
+
+def test_evento_nao_reconhecido_vira_erro_e_guarda_a_bruta(tmp_path, monkeypatch):
+    filho = '<eventoDesconhecido xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00"/>'
+    _baixar_uma_com_erro(
+        tmp_path, monkeypatch, _dl(eventos=1, filho_evento=filho), "procEventoNFe sem elemento evento"
+    )
+
+
+def test_nprot_vazio_vira_erro(tmp_path, monkeypatch):
+    _baixar_uma_com_erro(tmp_path, monkeypatch, _dl(n_prot=""), "resposta sem nProt")
+
+
+def test_nfe_de_outra_chave_vira_erro(tmp_path, monkeypatch):
+    _baixar_uma_com_erro(
+        tmp_path, monkeypatch, _dl(chave=NFCE_SP_2), "NFe devolvida tem chave diferente da pedida"
+    )
+
+
+def test_nfe_de_outro_emitente_vira_erro(tmp_path, monkeypatch):
+    _baixar_uma_com_erro(
+        tmp_path,
+        monkeypatch,
+        _dl(emitente="11222333000181"),
+        "NFe devolvida não é NFC-e de emissão própria da empresa",
+    )
+
+
+def test_evento_malformado_nao_grava_a_nota(tmp_path, monkeypatch):
+    filho = '<evento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00"/>'
+    _baixar_uma_com_erro(tmp_path, monkeypatch, _dl(eventos=1, filho_evento=filho), "evento sem infEvento")
+
+
+def test_resposta_sem_nfe_guarda_a_bruta(tmp_path, monkeypatch):
+    _baixar_uma_com_erro(tmp_path, monkeypatch, _dl(com_nfe=False), "resposta sem NFe")

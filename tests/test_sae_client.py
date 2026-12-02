@@ -60,7 +60,7 @@ def _ret_listagem(c_stat: str, motivo: str, chaves: list[str], ult: str = "") ->
     return _ENVELOPE.format(corpo=corpo).encode("utf-8")
 
 
-def _ret_download(c_stat: str, nfe: bool, eventos: int) -> bytes:
+def _ret_download(c_stat: str, nfe: bool, eventos: int, filho_evento: str = _EVENTO) -> bytes:
     proc = ""
     if nfe:
         proc += (
@@ -70,7 +70,7 @@ def _ret_download(c_stat: str, nfe: bool, eventos: int) -> bytes:
     for i in range(eventos):
         proc += (
             f'<procEventoNFe versao="1.00"><dhInc>2026-10-02T11:00:0{i}-03:00</dhInc>'
-            f"<nProt>135260000009999</nProt>{_EVENTO}</procEventoNFe>"
+            f"<nProt>135260000009999</nProt>{filho_evento}</procEventoNFe>"
         )
     proc_xml = f"<proc>{proc}</proc>" if proc else ""
     corpo = (
@@ -122,6 +122,13 @@ def test_le_download_com_nfe_e_evento():
 def test_le_download_rejeitado_e_sem_nfe():
     assert parse_download_response(_ret_download("207", nfe=False, eventos=0)).nfe_xml is None
     assert parse_download_response(_ret_download("200", nfe=False, eventos=1)).nfe_xml is None
+
+
+def test_conta_proc_evento_sem_elemento_evento():
+    outro = _EVENTO.replace("<evento ", "<eventoDesconhecido ").replace("</evento>", "</eventoDesconhecido>")
+    r = parse_download_response(_ret_download("200", nfe=True, eventos=1, filho_evento=outro))
+    assert r.eventos == []
+    assert r.eventos_ignorados == 1
 
 
 def test_resposta_que_nao_e_do_sae_levanta_erro():
