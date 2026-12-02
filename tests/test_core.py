@@ -48,6 +48,8 @@ EMPRESA_CNPJ = "07797579000376"
 FORNECEDOR_CNPJ = "02684571000118"
 CHAVE_NFE_ENTRADA = "26261002684571000118551030000162571010333009"
 CHAVE_NFE_SAIDA = "35261007797579000376550000000234771409689009"
+NFCE_SP = "35261007797579000376650010000001231000001237"
+NFCE_ALFA = "35261012ABC34501DE35650010000001231000001234"
 CHAVE_CTE = "35261011222333000144570010000001231000001234"
 
 
@@ -552,3 +554,19 @@ def test_portal_zip_capture_and_saida_event_keys(tmp_path: Path) -> None:
     assert (out_dir / EMPRESA_CNPJ / "NFe_Saida" / "2026-10" / f"{ch_out_10}.xml").is_file()
     second_scan = ingest_portal_directory(dl_tmp, seen, storage, out_dir, EMPRESA_CNPJ)
     assert second_scan == []
+
+
+def test_nfce_propria_vira_nfce_saida():
+    xml = _sample_nfe_xml(NFCE_SP, EMPRESA_CNPJ, "", "1", "123").replace(b"<mod>55</mod>", b"<mod>65</mod>")
+    p = parse_xml_document(xml, empresa_cnpj=EMPRESA_CNPJ)
+    assert (p.categoria, p.modelo, p.tipo_doc, p.chave) == ("NFCe_Saida", "65", "NFe", NFCE_SP)
+
+
+def test_nfe55_propria_continua_nfe_saida():
+    p = parse_xml_document(_sample_nfe_xml(CHAVE_NFE_SAIDA, EMPRESA_CNPJ, FORNECEDOR_CNPJ, "1", "23477"), EMPRESA_CNPJ)
+    assert p.categoria == "NFe_Saida"
+
+
+def test_chave_alfanumerica_e_preservada():
+    xml = _sample_nfe_xml(NFCE_ALFA, EMPRESA_CNPJ, "", "1", "123")
+    assert parse_xml_document(xml, EMPRESA_CNPJ).chave == NFCE_ALFA

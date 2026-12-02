@@ -509,7 +509,7 @@ class MainWindow(QMainWindow):
         self.cb_filter_emp.currentIndexChanged.connect(self._refresh_documents_table)
 
         self.cb_filter_cat = QComboBox()
-        self.cb_filter_cat.addItems(["Todos", "NFe_Entrada", "NFe_Saida", "CTe", "Eventos", "Resumos"])
+        self.cb_filter_cat.addItems(["Todos", "NFe_Entrada", "NFe_Saida", "NFCe_Saida", "CTe", "Eventos", "Resumos"])
         self.cb_filter_cat.currentTextChanged.connect(self._refresh_documents_table)
 
         self.cb_filter_comp = QComboBox()
@@ -1206,7 +1206,8 @@ class MainWindow(QMainWindow):
         msg = (
             f"Download finalizado ({summary.get('Empresas', 1)} empresa(s)) | "
             f"NF-e Entrada: {summary.get('NFe_Entrada', 0)} | "
-            f"NF-e Saída: {summary.get('NFe_Saida', 0)} | CT-e: {summary.get('CTe', 0)} | "
+            f"NF-e Saída: {summary.get('NFe_Saida', 0)} | "
+            f"NFC-e Saída: {summary.get('NFCe_Saida', 0)} | CT-e: {summary.get('CTe', 0)} | "
             f"Eventos: {summary.get('Eventos', 0)} | Resumos: {summary.get('Resumos', 0)} | "
             f"Manifestações: {summary.get('Manifestacoes', 0)} | Erros: {summary.get('Erros', 0)}"
         )
@@ -1239,7 +1240,12 @@ class MainWindow(QMainWindow):
 
         stats = self.storage.get_stats(emp)
         ent = stats.get("NFe_Entrada", {"qtd": 0, "total": 0.0})
-        sai = stats.get("NFe_Saida", {"qtd": 0, "total": 0.0})
+        sai_nfe = stats.get("NFe_Saida", {"qtd": 0, "total": 0.0})
+        sai_nfce = stats.get("NFCe_Saida", {"qtd": 0, "total": 0.0})
+        sai = {
+            "qtd": sai_nfe["qtd"] + sai_nfce["qtd"],
+            "total": sai_nfe["total"] + sai_nfce["total"],
+        }
         cte = stats.get("CTe", {"qtd": 0, "total": 0.0})
         evt_qtd = stats.get("Eventos", {}).get("qtd", 0) + stats.get("Resumos", {}).get("qtd", 0)
 
@@ -1268,7 +1274,7 @@ class MainWindow(QMainWindow):
             for c, val in enumerate(vals):
                 item = QTableWidgetItem(val)
                 if c == 0:
-                    if val == "NFe_Saida":
+                    if val in ("NFe_Saida", "NFCe_Saida"):
                         item.setForeground(QColor("#34d399"))
                     elif val == "NFe_Entrada":
                         item.setForeground(QColor("#38bdf8"))

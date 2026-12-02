@@ -94,6 +94,7 @@ class DownloadWorker(QThread):
             "Empresas": len(self.targets),
             "NFe_Entrada": 0,
             "NFe_Saida": 0,
+            "NFCe_Saida": 0,
             "CTe": 0,
             "Eventos": 0,
             "Resumos": 0,

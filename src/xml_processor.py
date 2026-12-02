@@ -9,6 +9,7 @@ from typing import Optional
 
 from lxml import etree
 
+from .chaves import RE_CHAVE
 from .config import EVENTO_DESCRICOES
 
 
@@ -19,7 +20,7 @@ class ParsedFiscalXML:
     doc_key: str
     chave: str
     tipo_doc: str       # NFe | CTe | Evento | Resumo | Outro
-    categoria: str      # NFe_Entrada | NFe_Saida | CTe | Eventos | Resumos | Outros
+    categoria: str      # NFe_Entrada | NFe_Saida | NFCe_Saida | CTe | Eventos | Resumos | Outros
     modelo: str
     numero: str
     serie: str
@@ -40,6 +41,12 @@ class ParsedFiscalXML:
 
 def _only_digits(val: str) -> str:
     return re.sub(r"\D", "", val or "")
+
+
+def _extrair_chave(texto: str) -> str:
+    """Devolve a primeira chave de acesso (aceita letras do CNPJ alfanumérico) ou só os dígitos."""
+    achado = RE_CHAVE.search(texto or "")
+    return achado.group(0) if achado else _only_digits(texto)
 
 
 def _xp_text(node: Optional[etree._Element], expr: str) -> str:
@@ -115,7 +122,7 @@ def parse_xml_document(
             or root.xpath(".//*[local-name()='infEvento']")
             or [root]
         )[0]
-        chave = _only_digits(
+        chave = _extrair_chave(
             _xp_text(inf, "./*[local-name()='chNFe']")
             or _xp_text(inf, "./*[local-name()='chCTe']")
             or _xp_text(root, "./*[local-name()='chNFe']")
@@ -228,7 +235,7 @@ def parse_xml_document(
     inf_nfe_nodes = root.xpath(".//*[local-name()='infNFe']")
     if inf_nfe_nodes or local_root in ("nfeProc", "NFe"):
         inf = inf_nfe_nodes[0] if inf_nfe_nodes else root
-        chave = _only_digits(inf.get("Id", "")) or _only_digits(
+        chave = _extrair_chave(inf.get("Id", "")) or _extrair_chave(
             _xp_text(root, ".//*[local-name()='chNFe']")
         )
         ide = (inf.xpath("./*[local-name()='ide']") or [None])[0]
@@ -256,12 +263,15 @@ def parse_xml_document(
         # Classificação Entrada vs Saída considerando o CNPJ da empresa
         if empresa_doc:
             if emit_cnpj == empresa_doc and tp_nf == "1":
-                categoria = "NFe_Saida"
+                categoria = "NFCe_Saida" if modelo == "65" else "NFe_Saida"
             else:
                 # Inclui emit != empresa (fornecedor) e notas próprias de entrada (tpNF == 0)
                 categoria = "NFe_Entrada"
         else:
-            categoria = "NFe_Saida" if tp_nf == "1" else "NFe_Entrada"
+            if tp_nf == "1":
+                categoria = "NFCe_Saida" if modelo == "65" else "NFe_Saida"
+            else:
+                categoria = "NFe_Entrada"
 
         return ParsedFiscalXML(
             doc_key=f"NFE:{chave}",
@@ -317,7 +327,7 @@ def save_xml_organized(
     empresa_cnpj: str,
     estrutura_pastas: str = "tipo_mes",
 ) -> Path:
-    """Salva o XML separado por pasta (NFe_Entrada, NFe_Saida, CTe, Eventos, Resumos).
+    """Salva o XML separado por pasta (NFe_Entrada, NFe_Saida, NFCe_Saida, CTe, Eventos, Resumos).
 
     Modos de `estrutura_pastas`:
     - "tipo_mes" (padrão): <output_dir>/<CNPJ>/<Categoria>/<AAAA-MM>/<arquivo>.xml
