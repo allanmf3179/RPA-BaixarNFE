@@ -2,14 +2,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
+from src import nfce_sae_worker
 from src.nfce_sae_worker import TZ_BRASILIA, NfceSaeWorker, calcular_inicio
-from src.sae_client import ListagemResponse
+from src.sae_client import DownloadResponse, ListagemResponse, parse_download_response
+from src.sefaz_client import SefazClientError
 from src.storage import FiscalStorage
 from src.workers import EmpresaTarget
 from src.xml_processor import parse_xml_document
+from tests.test_sae_montagem import _ret_download_assinado
 
 CNPJ_EMPRESA = "07797579000376"
 NFCE_SP = "35261007797579000376650010000001231000001237"
@@ -45,6 +49,11 @@ def _montar(tmp_path, monkeypatch, respostas):
             chamadas.append(dh_inicial)
             i = min(len(chamadas) - 1, len(respostas) - 1)
             return respostas[i]
+
+        def baixar_xml(self, ambiente, chave):
+            # O download não é o foco destes testes: "serviço paralisado" encerra a execução
+            # e deixa as chaves pendentes, como a listagem as deixou.
+            return DownloadResponse("108", "paralisado", "1", "SP", None, "", "", [], "<raw/>")
 
     monkeypatch.setattr("src.nfce_sae_worker.SaeClient", FakeSaeClient)
     monkeypatch.setattr("src.nfce_sae_worker.time.sleep", lambda _s: None)
@@ -187,3 +196,223 @@ def test_defeito_de_requisicao_na_listagem_encerra(tmp_path, monkeypatch):
     assert resumo["Erros"] == 1
     assert storage.get_config(f"sae_cursor:{CNPJ_EMPRESA}:1") == ""
     assert any(n == "ERR" and "215" in m for n, m in logs)
+
+
+# ---- Task 8: download, recuo do 656 e erros ----
+
+
+def _dl(c_stat: str = "200", chave: str = NFCE_SP, eventos: int = 0, com_nfe: bool = True) -> DownloadResponse:
+    if c_stat == "200":
+        return parse_download_response(_ret_download_assinado(chave, eventos, com_nfe))
+    return DownloadResponse(c_stat, "motivo", "1", "SP_NFCE_1.0", None, "", "", [], "<raw/>")
+
+
+def _montar_dl(tmp_path, monkeypatch, respostas):
+    """SaeClient falso de download. Cada item de `respostas` é uma resposta, uma exceção ou uma função sem
+    argumentos (executada no momento da chamada). A última se repete."""
+    chamadas: list[str] = []
+    esperas: list[float] = []
+
+    class FakeSaeClient:
+        def __init__(self, certificado, timeout=35) -> None:
+            pass
+
+        def baixar_xml(self, ambiente, chave):
+            chamadas.append(chave)
+            item = respostas[min(len(chamadas) - 1, len(respostas) - 1)]
+            if callable(item):
+                item = item()
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    original = NfceSaeWorker._esperar
+
+    def esperar_registrando(self, segundos):
+        esperas.append(segundos)
+        return original(self, segundos)
+
+    monkeypatch.setattr("src.nfce_sae_worker.SaeClient", FakeSaeClient)
+    monkeypatch.setattr("src.nfce_sae_worker.time.sleep", lambda _s: None)
+    monkeypatch.setattr("src.nfce_sae_worker._agora", lambda: AGORA)
+    monkeypatch.setattr(NfceSaeWorker, "_esperar", esperar_registrando)
+    storage = FiscalStorage(tmp_path / "w.db")
+    return storage, chamadas, esperas
+
+
+def _fila(storage, *chaves: str) -> None:
+    storage.enfileirar(list(chaves), CNPJ_EMPRESA, 1, "65", "sae", "listagem")
+
+
+def _longas(esperas: list[float]) -> list[float]:
+    return [e for e in esperas if e >= 60]
+
+
+def _baixador(storage, tmp_path):
+    return _worker(storage, tmp_path, [_target()], modo="so_baixar")
+
+
+def test_baixa_grava_e_marca(tmp_path, monkeypatch):
+    storage, _chamadas, _ = _montar_dl(tmp_path, monkeypatch, [_dl(eventos=1)])
+    _fila(storage, NFCE_SP)
+    atualizacoes: list[int] = []
+    worker = _baixador(storage, tmp_path)
+    worker.fila_atualizada.connect(lambda: atualizacoes.append(1))
+    resumo, _logs = _rodar(worker)
+
+    saida = tmp_path / "out"
+    assert storage.contar_fila("sae", CNPJ_EMPRESA)["baixado"] == 1
+    assert storage.has_full_xml(NFCE_SP)
+    doc = storage.list_documentos(empresa_cnpj=CNPJ_EMPRESA, categoria="NFCe_Saida")[0]
+    assert Path(doc["arquivo_path"]).is_file() and "NFCe_Saida" in doc["arquivo_path"]
+    assert (saida / CNPJ_EMPRESA / "SAE_Bruto" / "2026-10" / f"{NFCE_SP}.xml").is_file()
+    assert resumo["NFCe_Saida"] == 1 and resumo["Eventos"] == 1
+    assert atualizacoes
+
+
+def test_656_espera_aumenta_intervalo_e_retoma(tmp_path, monkeypatch):
+    storage, chamadas, esperas = _montar_dl(tmp_path, monkeypatch, [_dl("656"), _dl()])
+    _fila(storage, NFCE_SP)
+    _rodar(_baixador(storage, tmp_path))
+
+    assert len(chamadas) == 2
+    assert _longas(esperas) == [300]  # 5 minutos
+    assert storage.get_config("sae_intervalo_seg") == "3.0"
+    assert storage.contar_fila("sae", CNPJ_EMPRESA)["baixado"] == 1
+    assert storage.get_config("sae_recuo_min") == "0" and storage.get_config("sae_cooldown_ate") == ""
+
+
+def test_recuo_cresce_e_terceiro_656_encerra(tmp_path, monkeypatch):
+    storage, chamadas, esperas = _montar_dl(tmp_path, monkeypatch, [_dl("656")])
+    _fila(storage, NFCE_SP, NFCE_SP_2)
+    resumo, _logs = _rodar(_baixador(storage, tmp_path))
+
+    assert _longas(esperas) == [300, 600]
+    assert len(chamadas) == 3
+    assert storage.contar_fila("sae", CNPJ_EMPRESA)["pendente"] == 2
+    assert storage.get_config("sae_cooldown_ate") != ""
+    assert resumo["Empresas"] == 1
+
+
+def test_parada_durante_espera_do_656(tmp_path, monkeypatch):
+    estado = {"viu_656": False}
+
+    def primeiro_656():
+        estado["viu_656"] = True
+        return _dl("656")
+
+    storage, chamadas, _ = _montar_dl(tmp_path, monkeypatch, [primeiro_656])
+    _fila(storage, NFCE_SP)
+    worker = _baixador(storage, tmp_path)
+    # pede a parada só na espera longa do 656, não na pausa curta entre chamadas
+    monkeypatch.setattr(
+        "src.nfce_sae_worker.time.sleep", lambda _s: worker.request_stop() if estado["viu_656"] else None
+    )
+    _rodar(worker)
+
+    assert len(chamadas) == 1
+    assert storage.contar_fila("sae", CNPJ_EMPRESA)["pendente"] == 1
+    assert storage.get_config("sae_cooldown_ate") != ""
+
+
+def test_207_vira_fora_prazo_e_nao_repete(tmp_path, monkeypatch):
+    storage, chamadas, _ = _montar_dl(tmp_path, monkeypatch, [_dl("207")])
+    _fila(storage, NFCE_SP)
+    resumo, _logs = _rodar(_baixador(storage, tmp_path))
+    _rodar(_baixador(storage, tmp_path))
+
+    assert storage.contar_fila("sae", CNPJ_EMPRESA)["fora_prazo"] == 1 and len(chamadas) == 1
+    assert resumo["Fora_Prazo"] == 1
+
+
+def test_203_204_205_viram_erro_com_motivo(tmp_path, monkeypatch):
+    resposta = _dl("205")
+    resposta.x_motivo = "Rejeição: Chave não encontrada"
+    storage, _chamadas, _ = _montar_dl(tmp_path, monkeypatch, [resposta])
+    _fila(storage, NFCE_SP)
+    resumo, _logs = _rodar(_baixador(storage, tmp_path))
+
+    linha = storage.listar_fila("sae", status="erro")[0]
+    assert (linha["c_stat"], linha["detalhe"]) == ("205", "Rejeição: Chave não encontrada")
+    assert resumo["Erros"] == 1
+
+
+def test_falha_de_rede_tenta_3_vezes(tmp_path, monkeypatch):
+    storage, chamadas, _ = _montar_dl(tmp_path, monkeypatch, [SefazClientError("sem rede")])
+    _fila(storage, NFCE_SP)
+    resumo, _logs = _rodar(_baixador(storage, tmp_path))
+
+    assert len(chamadas) == 3 and storage.contar_fila("sae", CNPJ_EMPRESA)["erro"] == 1
+    assert storage.listar_fila("sae", status="erro")[0]["detalhe"] == "falha de rede"
+    assert resumo["Erros"] == 1
+
+
+def test_200_sem_nfe_vira_erro_e_segue(tmp_path, monkeypatch):
+    storage, _chamadas, _ = _montar_dl(
+        tmp_path, monkeypatch, [_dl(com_nfe=False), _dl(chave=NFCE_SP_2)]
+    )
+    _fila(storage, NFCE_SP, NFCE_SP_2)
+    _rodar(_baixador(storage, tmp_path))
+
+    assert storage.contar_fila("sae", CNPJ_EMPRESA) == {"pendente": 0, "baixado": 1, "fora_prazo": 0, "erro": 1}
+    assert storage.listar_fila("sae", status="erro")[0]["detalhe"] == "resposta sem NFe"
+
+
+def test_falha_ao_gravar_uma_nota_nao_para_as_outras(tmp_path, monkeypatch):
+    storage, _chamadas, _ = _montar_dl(tmp_path, monkeypatch, [_dl(), _dl(chave=NFCE_SP_2)])
+    _fila(storage, NFCE_SP, NFCE_SP_2)
+    original = nfce_sae_worker.save_xml_organized
+    chamadas_save: list[int] = []
+
+    def falha_na_primeira(*args, **kwargs):
+        chamadas_save.append(1)
+        if len(chamadas_save) == 1:
+            raise OSError("disco cheio")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr("src.nfce_sae_worker.save_xml_organized", falha_na_primeira)
+    _rodar(_baixador(storage, tmp_path))
+
+    assert storage.contar_fila("sae", CNPJ_EMPRESA) == {"pendente": 0, "baixado": 1, "fora_prazo": 0, "erro": 1}
+    assert "disco cheio" in storage.listar_fila("sae", status="erro")[0]["detalhe"]
+
+
+def test_retoma_depois_de_interrupcao(tmp_path, monkeypatch):
+    holder: dict[str, NfceSaeWorker] = {}
+
+    def primeira_e_parar():
+        holder["w"].request_stop()
+        return _dl(chave=NFCE_SP)
+
+    storage, chamadas, _ = _montar_dl(tmp_path, monkeypatch, [primeira_e_parar, _dl(chave=NFCE_SP_2)])
+    _fila(storage, NFCE_SP, NFCE_SP_2)
+    holder["w"] = _baixador(storage, tmp_path)
+    _rodar(holder["w"])
+    assert storage.contar_fila("sae", CNPJ_EMPRESA) == {"pendente": 1, "baixado": 1, "fora_prazo": 0, "erro": 0}
+
+    _rodar(_baixador(storage, tmp_path))
+
+    assert chamadas == [NFCE_SP, NFCE_SP_2]  # nenhuma chave baixada duas vezes
+    assert storage.contar_fila("sae", CNPJ_EMPRESA)["baixado"] == 2
+
+
+def test_erro_de_montagem_da_requisicao_encerra(tmp_path, monkeypatch):
+    storage, chamadas, _ = _montar_dl(tmp_path, monkeypatch, [_dl("215")])
+    _fila(storage, NFCE_SP, NFCE_SP_2)
+    resumo, logs = _rodar(_baixador(storage, tmp_path))
+
+    assert len(chamadas) == 1
+    assert storage.contar_fila("sae", CNPJ_EMPRESA)["pendente"] == 2
+    assert resumo["Erros"] == 1
+    assert any(n == "ERR" and "215" in m and "<raw/>" in m for n, m in logs)
+
+
+def test_282_no_download_pula_a_empresa(tmp_path, monkeypatch):
+    storage, chamadas, _ = _montar_dl(tmp_path, monkeypatch, [_dl("282")])
+    _fila(storage, NFCE_SP, NFCE_SP_2)
+    resumo, logs = _rodar(_baixador(storage, tmp_path))
+
+    assert len(chamadas) == 1
+    assert storage.contar_fila("sae", CNPJ_EMPRESA) == {"pendente": 2, "baixado": 0, "fora_prazo": 0, "erro": 0}
+    assert any(n == "WARN" and "282" in m for n, m in logs)
+    assert resumo["Erros"] == 0
