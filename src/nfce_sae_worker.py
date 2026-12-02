@@ -15,6 +15,8 @@ from .workers import EmpresaTarget
 TZ_BRASILIA = timezone(timedelta(hours=-3))
 _FORMATO_DH = "%Y-%m-%dT%H:%M"
 ROTA_SAE = "sae"
+# Defeito de montagem da requisição: encerra a execução e registra a resposta completa.
+CSTAT_DEFEITO_REQUISICAO = frozenset({"215", "587", "588", "404", "402", "102", "103", "201", "202"})
 
 
 def _agora() -> datetime:
@@ -194,6 +196,14 @@ class NfceSaeWorker(QThread):
             if c_stat in ("108", "109"):
                 self.log_msg.emit(
                     "WARN", f"[SAE] Serviço paralisado (cStat {c_stat}: {resp.x_motivo}). Execução encerrada."
+                )
+                return "encerrar"
+            if c_stat in CSTAT_DEFEITO_REQUISICAO:
+                self.summary["Erros"] += 1
+                self.log_msg.emit(
+                    "ERR",
+                    f"{prefix}[Listagem] Defeito de montagem da requisição: cStat={c_stat} - {resp.x_motivo}. "
+                    f"Execução encerrada. Resposta completa: {resp.raw_xml}",
                 )
                 return "encerrar"
             self.summary["Erros"] += 1

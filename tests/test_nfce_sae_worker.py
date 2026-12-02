@@ -176,3 +176,14 @@ def test_cooldown_ativo_encerra_sem_chamar(tmp_path, monkeypatch):
     assert chamadas == []
     assert any(n == "WARN" and "30 min" in m for n, m in logs)
     assert resumo["Empresas"] == 0
+
+
+def test_defeito_de_requisicao_na_listagem_encerra(tmp_path, monkeypatch):
+    storage, chamadas, _ = _montar(tmp_path, monkeypatch, [_resp("215")])
+    outro = "11222333000181"
+    resumo, logs = _rodar(_worker(storage, tmp_path, [_target(), _target(cnpj=outro)]))
+
+    assert len(chamadas) == 1
+    assert resumo["Erros"] == 1
+    assert storage.get_config(f"sae_cursor:{CNPJ_EMPRESA}:1") == ""
+    assert any(n == "ERR" and "215" in m for n, m in logs)
