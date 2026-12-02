@@ -18,6 +18,7 @@ from tests.test_sae_montagem import _ret_download_assinado
 CNPJ_EMPRESA = "07797579000376"
 NFCE_SP = "35261007797579000376650010000001231000001237"
 NFCE_SP_2 = "35261107797579000376650010000001241000001246"
+NFCE_ALFA = "35261012ABC34501DE35650010000001231000001234"
 
 AGORA = datetime(2026, 12, 2, 10, 0, tzinfo=TZ_BRASILIA)
 
@@ -416,3 +417,41 @@ def test_282_no_download_pula_a_empresa(tmp_path, monkeypatch):
     assert storage.contar_fila("sae", CNPJ_EMPRESA) == {"pendente": 2, "baixado": 0, "fora_prazo": 0, "erro": 0}
     assert any(n == "WARN" and "282" in m for n, m in logs)
     assert resumo["Erros"] == 0
+
+
+def test_656_intercalado_com_rejeicao_ainda_encerra(tmp_path, monkeypatch):
+    respostas = [_dl("656"), _dl("205"), _dl("656"), _dl("205"), _dl("656")]
+    storage, chamadas, esperas = _montar_dl(tmp_path, monkeypatch, respostas)
+    _fila(storage, NFCE_SP, NFCE_SP_2, NFCE_ALFA)
+    _rodar(_baixador(storage, tmp_path))
+
+    assert len(chamadas) == 5
+    assert _longas(esperas) == [300, 600]
+    assert storage.contar_fila("sae", CNPJ_EMPRESA) == {"pendente": 1, "baixado": 0, "fora_prazo": 0, "erro": 2}
+    assert storage.get_config("sae_cooldown_ate") != ""
+
+
+def _duas_empresas(tmp_path, monkeypatch, resposta):
+    outro = "11222333000181"
+    chave_outro = "35261011222333000181650010000001231000001233"
+    storage, chamadas, _ = _montar_dl(tmp_path, monkeypatch, [resposta])
+    _fila(storage, NFCE_SP)
+    storage.enfileirar([chave_outro], outro, 1, "65", "sae", "listagem")
+    worker = _worker(storage, tmp_path, [_target(), _target(cnpj=outro)], modo="so_baixar")
+    resumo, _logs = _rodar(worker)
+    return storage, chamadas, resumo, outro
+
+
+def test_terceiro_656_nao_chama_a_empresa_seguinte(tmp_path, monkeypatch):
+    storage, chamadas, resumo, outro = _duas_empresas(tmp_path, monkeypatch, _dl("656"))
+
+    assert chamadas == [NFCE_SP] * 3
+    assert resumo["Empresas"] == 1
+    assert storage.contar_fila("sae", outro)["pendente"] == 1
+
+
+def test_108_no_download_nao_chama_a_empresa_seguinte(tmp_path, monkeypatch):
+    storage, chamadas, _resumo, outro = _duas_empresas(tmp_path, monkeypatch, _dl("108"))
+
+    assert chamadas == [NFCE_SP]
+    assert storage.contar_fila("sae", outro)["pendente"] == 1

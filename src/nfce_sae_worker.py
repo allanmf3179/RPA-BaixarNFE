@@ -172,8 +172,8 @@ class NfceSaeWorker(QThread):
             if resp is None:
                 return None
             if resp.c_stat != "656":
-                self._seguidos_656 = 0
                 if resp.c_stat in _CSTAT_SUCESSO:
+                    self._seguidos_656 = 0
                     self.storage.set_config("sae_recuo_min", "0")
                 return resp
             if not self._recuar_656():
