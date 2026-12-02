@@ -34,3 +34,11 @@ def test_decodifica():
         "35", "2610", "12ABC34501DE35", "65", 1, 123)
     with pytest.raises(ValueError):
         decodificar("abc")
+
+
+def test_nao_aceita_digito_unicode():
+    chave = "٣" + NFCE_SP[1:]
+    assert extrair_chaves(chave) == []
+    assert validar_dv(chave) is False
+    with pytest.raises(ValueError):
+        decodificar(chave)

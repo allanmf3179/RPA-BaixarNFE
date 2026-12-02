@@ -2,7 +2,7 @@
 import re
 from dataclasses import dataclass
 
-RE_CHAVE = re.compile(r"(?<![0-9A-Z])\d{6}[0-9A-Z]{12}\d{26}(?![0-9A-Z])")
+RE_CHAVE = re.compile(r"(?<![0-9A-Z])[0-9]{6}[0-9A-Z]{12}[0-9]{26}(?![0-9A-Z])")
 
 
 @dataclass
