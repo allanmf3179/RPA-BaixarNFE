@@ -19,6 +19,8 @@ CNPJ_EMPRESA = "07797579000376"
 NFCE_SP = "35261007797579000376650010000001231000001237"
 NFCE_SP_2 = "35261107797579000376650010000001241000001246"
 NFCE_ALFA = "35261012ABC34501DE35650010000001231000001234"
+NFCE_RJ = "33261007797579000376650010000001231000001232"
+NFCE_OUTRO_CNPJ = "35261011222333000181650010000001231000001233"
 
 AGORA = datetime(2026, 12, 2, 10, 0, tzinfo=TZ_BRASILIA)
 
@@ -540,3 +542,30 @@ def test_listagem_ignora_chave_malformada(tmp_path, monkeypatch):
     assert [linha["chave"] for linha in storage.listar_fila("sae")] == [NFCE_SP]
     assert resumo["Listadas"] == 3 and resumo["Enfileiradas"] == 1
     assert any(n == "WARN" and "2 chave(s)" in m for n, m in logs)
+
+
+_FALHAS_SEGUIDAS = "Falhas de comunicação seguidas com a SEFAZ; execução encerrada."
+
+
+def test_falhas_de_comunicacao_seguidas_encerram(tmp_path, monkeypatch):
+    storage, chamadas, _ = _montar_dl(tmp_path, monkeypatch, [SefazClientError("HTTP 403")])
+    _fila(storage, NFCE_SP, NFCE_SP_2, NFCE_ALFA, NFCE_RJ, NFCE_OUTRO_CNPJ)
+    resumo, logs = _rodar(_baixador(storage, tmp_path))
+
+    assert len(chamadas) == 9
+    assert storage.contar_fila("sae", CNPJ_EMPRESA) == {"pendente": 2, "baixado": 0, "fora_prazo": 0, "erro": 3}
+    assert {linha["detalhe"] for linha in storage.listar_fila("sae", status="erro")} == {"falha de rede"}
+    assert ("ERR", _FALHAS_SEGUIDAS) in logs
+    assert resumo["Erros"] == 3
+
+
+def test_resposta_com_cstat_zera_falhas_de_comunicacao(tmp_path, monkeypatch):
+    falha = SefazClientError("HTTP 503")
+    respostas = [falha] * 6 + [_dl("205")] + [falha] * 6
+    storage, chamadas, _ = _montar_dl(tmp_path, monkeypatch, respostas)
+    _fila(storage, NFCE_SP, NFCE_SP_2, NFCE_ALFA, NFCE_RJ, NFCE_OUTRO_CNPJ)
+    _resumo, logs = _rodar(_baixador(storage, tmp_path))
+
+    assert len(chamadas) == 13
+    assert storage.contar_fila("sae", CNPJ_EMPRESA) == {"pendente": 0, "baixado": 0, "fora_prazo": 0, "erro": 5}
+    assert ("ERR", _FALHAS_SEGUIDAS) not in logs

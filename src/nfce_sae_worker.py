@@ -14,6 +14,7 @@ from .config import (
     SAE_INTERVALO_TETO_SEG,
     SAE_MAX_656_SEGUIDOS,
     SAE_MAX_DIAS,
+    SAE_MAX_FALHAS_COMUNICACAO_SEGUIDAS,
     SAE_RECUO_MINUTOS,
     SAE_SOBREPOSICAO_DIAS,
     SAE_TENTATIVAS_REDE,
@@ -77,6 +78,8 @@ class NfceSaeWorker(QThread):
         self._stop_requested = False
         self._encerrar = False  # a execução inteira deve parar (656 repetido, parada na espera, defeito)
         self._seguidos_656 = 0
+        self._falhas_comunicacao = 0  # chamadas seguidas que esgotaram as tentativas por comunicação
+        self._esgotou_rede = False    # a última chamada esgotou as tentativas por comunicação
         self._ja_chamou = False
         self.summary: dict[str, int] = {
             "Empresas": 0,
@@ -171,16 +174,25 @@ class NfceSaeWorker(QThread):
     def _chamar(self, fn: Callable[[], object]) -> Optional[object]:
         """Ponto único das chamadas ao SAE: cadência, falha de rede e recuo do 656.
 
-        Devolve a resposta, ou None quando a falha de rede se esgotou ou a execução deve parar
-        (`self._encerrar`, ou parada pedida durante uma espera).
+        Devolve a resposta, ou None quando a falha de rede se esgotou (`self._esgotou_rede`) ou a
+        execução deve parar (`self._encerrar`, ou parada pedida durante uma espera). Falhas de
+        comunicação seguidas além do limite encerram a execução (disjuntor).
         """
+        self._esgotou_rede = False
         if self._ja_chamou and not self._esperar(self._intervalo()):
             return None
         self._ja_chamou = True
         while True:
             resp = self._tentar_rede(fn)
             if resp is None:
+                if not self._stop_requested:
+                    self._esgotou_rede = True
+                    self._falhas_comunicacao += 1
+                    if self._falhas_comunicacao >= SAE_MAX_FALHAS_COMUNICACAO_SEGUIDAS:
+                        self._encerrar = True
+                        self.log_msg.emit("ERR", "Falhas de comunicação seguidas com a SEFAZ; execução encerrada.")
                 return None
+            self._falhas_comunicacao = 0  # qualquer resposta com cStat prova que a comunicação voltou
             if resp.c_stat != "656":
                 if resp.c_stat in _CSTAT_SUCESSO:
                     self._seguidos_656 = 0
@@ -250,10 +262,11 @@ class NfceSaeWorker(QThread):
             self.progress_info.emit(f"{prefix}listando a partir de {inicio}")
             resp = self._chamar(lambda: cliente.listar_chaves(ambiente, inicio))
             if resp is None:
+                if self._esgotou_rede:
+                    self.summary["Erros"] += 1
+                    self.log_msg.emit("ERR", f"{prefix}[Listagem] Falha de comunicação esgotou as tentativas.")
                 if self._encerrar or self._stop_requested:
                     return "encerrar"
-                self.summary["Erros"] += 1
-                self.log_msg.emit("ERR", f"{prefix}[Listagem] Falha de comunicação esgotou as tentativas.")
                 return "ok"
             assert isinstance(resp, ListagemResponse)
             c_stat = resp.c_stat
@@ -351,13 +364,15 @@ class NfceSaeWorker(QThread):
                 posicao += 1
                 self.progress_info.emit(f"{prefix}{posicao}/{total} {chave}")
                 resp = self._chamar(lambda: cliente.baixar_xml(ambiente, chave))
+                if resp is None and self._esgotou_rede:
+                    # marcada mesmo quando esta falha aciona o disjuntor
+                    self._marcar_erro(chave, ambiente, "", "falha de rede")
                 if self._encerrar:
                     return
                 if resp is None:
                     if self._stop_requested:
                         self.log_msg.emit("WARN", f"{prefix}[Download] Interrompido pelo usuário.")
                         return
-                    self._marcar_erro(chave, ambiente, "", "falha de rede")
                     continue
                 assert isinstance(resp, DownloadResponse)
                 continuar = self._tratar_download(resp, chave, cnpj, ambiente, prefix)
