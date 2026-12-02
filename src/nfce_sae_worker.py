@@ -102,6 +102,9 @@ class NfceSaeWorker(QThread):
                 self.log_msg.emit("WARN", "Já existe uma execução do SAE em andamento.")
                 return
             self._executar()
+        except Exception as exc:  # sem isso o usuário veria "finalizado" com contadores parciais e nenhum erro
+            self.summary["Erros"] += 1
+            self.log_msg.emit("ERR", f"Erro inesperado na execução do SAE: {exc}")
         finally:
             if adquiriu:
                 _TRAVA_EXECUCAO.release()

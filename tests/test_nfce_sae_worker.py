@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -569,3 +570,21 @@ def test_resposta_com_cstat_zera_falhas_de_comunicacao(tmp_path, monkeypatch):
     assert len(chamadas) == 13
     assert storage.contar_fila("sae", CNPJ_EMPRESA) == {"pendente": 0, "baixado": 0, "fora_prazo": 0, "erro": 5}
     assert ("ERR", _FALHAS_SEGUIDAS) not in logs
+
+
+def test_excecao_inesperada_e_registrada(tmp_path, monkeypatch):
+    storage, chamadas, _ = _montar_dl(tmp_path, monkeypatch, [_dl()])
+    _fila(storage, NFCE_SP)
+
+    def banco_travado(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(storage, "proximas_pendentes", banco_travado)
+    resumo, logs = _rodar(_baixador(storage, tmp_path))
+
+    assert chamadas == []
+    assert any(n == "ERR" and "database is locked" in m for n, m in logs)
+    assert resumo["Erros"] >= 1
+    # a trava foi liberada mesmo com a exceção
+    assert nfce_sae_worker._TRAVA_EXECUCAO.acquire(blocking=False)
+    nfce_sae_worker._TRAVA_EXECUCAO.release()
