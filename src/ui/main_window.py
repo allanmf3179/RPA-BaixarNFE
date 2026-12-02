@@ -58,6 +58,7 @@ from ..sefaz_client import SefazClient
 from ..storage import FiscalStorage
 from ..nfce_sae_worker import NfceSaeWorker
 from ..workers import DownloadWorker, EmpresaTarget, KeyQueryWorker, OrganizeWorker
+from .fila_widget import FilaWidget
 
 
 DARK_STYLESHEET = """
@@ -673,6 +674,17 @@ class MainWindow(QMainWindow):
         p_lay.addLayout(p_opt)
         lay.addWidget(grp_portal)
 
+        self.fila_widget = FilaWidget(
+            self.storage,
+            lambda: self.txt_chaves.toPlainText(),
+            self._carregar_targets_ativos,
+            lambda: self.ed_output.text().strip() or str(DEFAULT_OUTPUT_DIR),
+            lambda: str(self.cb_estrutura_pastas.currentData()),
+            self._append_log,
+        )
+        self.fila_widget.documentos_atualizados.connect(self._refresh_documents_table)
+        lay.addWidget(self.fila_widget)
+
         self.tbl_keys = QTableWidget(0, 4)
         self.tbl_keys.setAlternatingRowColors(True)
         self.tbl_keys.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -1277,6 +1289,7 @@ class MainWindow(QMainWindow):
             f"Erros: {summary.get('Erros', 0)}"
         )
         self._append_log("OK" if summary.get("Erros", 0) == 0 else "WARN", msg)
+        self.fila_widget.atualizar()
 
     def _append_log(self, level: str, message: str) -> None:
         self.txt_log.appendPlainText(f"[{level}] {message}")
