@@ -1,0 +1,20 @@
+# Dados de clientes: SQLite com certificados A1, XMLs fiscais e planilhas
+data/
+downloads_xml/
+Xmls/
+Arquivos/
+tmp*/
+*.db
+*.pfx
+*.p12
+*.pem
+*.key
+
+# Registro e caches
+debug.log
+__pycache__/
+.pytest_cache/
+
+# Área de trabalho de ferramentas
+.superpowers/
+.worktrees/
