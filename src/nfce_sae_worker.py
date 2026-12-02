@@ -8,6 +8,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QThread, Signal
 
+from .chaves import RE_CHAVE
 from .config import (
     SAE_INTERVALO_INICIAL_SEG,
     SAE_INTERVALO_TETO_SEG,
@@ -310,7 +311,14 @@ class NfceSaeWorker(QThread):
             return "ok"
 
     def _enfileirar_pagina(self, resp: ListagemResponse, cnpj: str, ambiente: int, prefix: str) -> None:
-        novas = [c for c in resp.chaves if not self.storage.has_full_xml(c)]
+        # dado remoto: só entra na fila (e depois na requisição e no nome de arquivo) chave bem formada
+        validas = [c for c in resp.chaves if RE_CHAVE.fullmatch(c)]
+        invalidas = len(resp.chaves) - len(validas)
+        if invalidas:
+            self.log_msg.emit(
+                "WARN", f"{prefix}[Listagem] {invalidas} chave(s) da listagem ignorada(s) por formato inválido"
+            )
+        novas = [c for c in validas if not self.storage.has_full_xml(c)]
         entraram = self.storage.enfileirar(novas, cnpj, ambiente, "65", ROTA_SAE, "listagem")
         self.summary["Listadas"] += len(resp.chaves)
         self.summary["Enfileiradas"] += entraram

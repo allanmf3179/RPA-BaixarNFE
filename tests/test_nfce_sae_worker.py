@@ -531,3 +531,12 @@ def test_evento_malformado_nao_grava_a_nota(tmp_path, monkeypatch):
 
 def test_resposta_sem_nfe_guarda_a_bruta(tmp_path, monkeypatch):
     _baixar_uma_com_erro(tmp_path, monkeypatch, _dl(com_nfe=False), "resposta sem NFe")
+
+
+def test_listagem_ignora_chave_malformada(tmp_path, monkeypatch):
+    storage, _chamadas, _ = _montar(tmp_path, monkeypatch, [_resp("100", [NFCE_SP, "../x", "123"])])
+    resumo, logs = _rodar(_worker(storage, tmp_path, [_target()]))
+
+    assert [linha["chave"] for linha in storage.listar_fila("sae")] == [NFCE_SP]
+    assert resumo["Listadas"] == 3 and resumo["Enfileiradas"] == 1
+    assert any(n == "WARN" and "2 chave(s)" in m for n, m in logs)
