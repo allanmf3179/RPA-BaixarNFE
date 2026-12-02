@@ -66,6 +66,12 @@ class FilaWidget(QGroupBox):
         botoes.addWidget(self.lbl_contadores)
         lay.addLayout(botoes)
 
+        # progresso, pausas do 656 e avisos da execução iniciada aqui
+        self.lbl_status = QLabel("")
+        self.lbl_status.setWordWrap(True)
+        self._teve_aviso = False
+        lay.addWidget(self.lbl_status)
+
         self.tbl_fila = QTableWidget(0, len(COLUNAS))
         self.tbl_fila.setAlternatingRowColors(True)
         self.tbl_fila.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -144,14 +150,30 @@ class FilaWidget(QGroupBox):
             estrutura_pastas=self._obter_estrutura(),
         )
         worker.log_msg.connect(self._registrar)
+        worker.log_msg.connect(self.mostrar_aviso)
+        worker.progress_info.connect(self.mostrar_progresso)
         worker.fila_atualizada.connect(self.atualizar)
         worker.finished_summary.connect(self._on_finalizado)
         self._worker = worker
+        self._teve_aviso = False
+        self.lbl_status.setText("")
         self.btn_processar.setEnabled(False)
         self.btn_parar.setEnabled(True)
         worker.start()
 
+    def mostrar_progresso(self, texto: str) -> None:
+        """Recebe o progress_info do worker (inclui a contagem regressiva da pausa do 656)."""
+        self.lbl_status.setText(texto)
+
+    def mostrar_aviso(self, nivel: str, mensagem: str) -> None:
+        """Recebe o log_msg do worker; só WARN e ERR aparecem no status."""
+        if nivel in ("WARN", "ERR"):
+            self._teve_aviso = True
+            self.lbl_status.setText(mensagem)
+
     def _on_finalizado(self, _resumo: dict) -> None:
+        if not self._teve_aviso:
+            self.lbl_status.setText("Fila processada.")
         self.btn_processar.setEnabled(True)
         self.btn_parar.setEnabled(False)
         self.atualizar()
