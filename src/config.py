@@ -106,3 +106,28 @@ def get_consulta_protocolo_url(uf_or_code: str, ambiente: int = AMBIENTE_PRODUCA
     uf = CODE_TO_UF.get(uf_or_code, uf_or_code).upper()
     env_urls = NFE_CONSULTA_PROTOCOLO_URLS[ambiente]
     return env_urls.get(uf, env_urls["SVRS"])
+
+
+# --- SAE-NFC-e (SEFAZ-SP): listagem de chaves e download de XML ---
+SAE_ENDPOINTS: dict[int, dict[str, str]] = {
+    AMBIENTE_PRODUCAO: {
+        "listagem": "https://nfce.fazenda.sp.gov.br/ws/NFCeListagemChaves.asmx",
+        "download": "https://nfce.fazenda.sp.gov.br/ws/NFCeDownloadXML.asmx",
+    },
+    AMBIENTE_HOMOLOGACAO: {
+        "listagem": "https://homologacao.nfce.fazenda.sp.gov.br/ws/NFCeListagemChaves.asmx",
+        "download": "https://homologacao.nfce.fazenda.sp.gov.br/ws/NFCeDownloadXML.asmx",
+    },
+}
+NS_WSDL_SAE_LISTAGEM = "http://www.portalfiscal.inf.br/nfe/wsdl/NFCeListagemChaves"
+NS_WSDL_SAE_DOWNLOAD = "http://www.portalfiscal.inf.br/nfe/wsdl/NFCeDownloadXML"
+SAE_ACTION_LISTAGEM = f"{NS_WSDL_SAE_LISTAGEM}/nfceListagemChaves"
+SAE_ACTION_DOWNLOAD = f"{NS_WSDL_SAE_DOWNLOAD}/nfceDownloadXML"
+SAE_VERSAO = "1.00"
+SAE_MAX_DIAS = 99
+SAE_SOBREPOSICAO_DIAS = 3
+SAE_INTERVALO_INICIAL_SEG = 2.0
+SAE_INTERVALO_TETO_SEG = 10.0
+SAE_RECUO_MINUTOS = (5, 10, 20, 40, 60)
+SAE_MAX_656_SEGUIDOS = 3
+SAE_TENTATIVAS_REDE = 3

@@ -408,6 +408,38 @@ def _escape_xml(text: str) -> str:
     )
 
 
+def post_soap12(
+    certificado: CertificadoA1,
+    url: str,
+    soap_action: str,
+    payload: bytes,
+    timeout: int = 35,
+) -> bytes:
+    """Envia um envelope SOAP 1.2 por mTLS e devolve o corpo da resposta."""
+    headers = {
+        "Content-Type": f'application/soap+xml; charset=utf-8; action="{soap_action}"',
+        "Accept": "application/soap+xml, text/xml",
+    }
+    with certificado.pem_files() as (cert_path, key_path):
+        try:
+            resp = requests.post(
+                url,
+                data=payload,
+                headers=headers,
+                cert=(cert_path, key_path),
+                timeout=timeout,
+                verify=True,
+            )
+        except requests.RequestException as exc:
+            raise SefazClientError(f"Erro de conexão HTTPS/mTLS com {url}: {exc}") from exc
+
+    if resp.status_code >= 500 and b"Fault" not in resp.content:
+        raise SefazClientError(f"HTTP {resp.status_code} em {url}: {resp.text[:400]}")
+    if resp.status_code not in (200, 500):
+        raise SefazClientError(f"HTTP {resp.status_code} em {url}: {resp.text[:400]}")
+    return resp.content
+
+
 class SefazClient:
     """Cliente de alto nível para chamadas mTLS aos WebServices da SEFAZ."""
 
@@ -416,28 +448,7 @@ class SefazClient:
         self.timeout = timeout
 
     def _post_soap12(self, url: str, soap_action: str, payload: bytes) -> bytes:
-        headers = {
-            "Content-Type": f'application/soap+xml; charset=utf-8; action="{soap_action}"',
-            "Accept": "application/soap+xml, text/xml",
-        }
-        with self.certificado.pem_files() as (cert_path, key_path):
-            try:
-                resp = requests.post(
-                    url,
-                    data=payload,
-                    headers=headers,
-                    cert=(cert_path, key_path),
-                    timeout=self.timeout,
-                    verify=True,
-                )
-            except requests.RequestException as exc:
-                raise SefazClientError(f"Erro de conexão HTTPS/mTLS com {url}: {exc}") from exc
-
-        if resp.status_code >= 500 and b"Fault" not in resp.content:
-            raise SefazClientError(f"HTTP {resp.status_code} em {url}: {resp.text[:400]}")
-        if resp.status_code not in (200, 500):
-            raise SefazClientError(f"HTTP {resp.status_code} em {url}: {resp.text[:400]}")
-        return resp.content
+        return post_soap12(self.certificado, url, soap_action, payload, self.timeout)
 
     def consultar_nfe_dist(
         self,
