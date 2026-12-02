@@ -56,6 +56,7 @@ from ..organizer import OrganizeResult, extrair_chaves_e_numeros_planilha
 from ..portal_scraper import PortalAssistidoWorker
 from ..sefaz_client import SefazClient
 from ..storage import FiscalStorage
+from ..nfce_sae_worker import NfceSaeWorker
 from ..workers import DownloadWorker, EmpresaTarget, KeyQueryWorker, OrganizeWorker
 
 
@@ -191,6 +192,9 @@ class MainWindow(QMainWindow):
         self.storage = storage or FiscalStorage()
         self.certificado: Optional[CertificadoA1] = None
         self.download_worker: Optional[DownloadWorker] = None
+        self.sae_worker: Optional[NfceSaeWorker] = None
+        self._sae_targets: list[EmpresaTarget] = []
+        self._parada_pedida = False
         self.key_worker: Optional[KeyQueryWorker] = None
         self.org_worker: Optional[OrganizeWorker] = None
         self.portal_worker: Optional[PortalAssistidoWorker] = None
@@ -310,7 +314,8 @@ class MainWindow(QMainWindow):
             "<b>Como funciona na SEFAZ (Padrão Nacional DistDFe):</b><br>"
             "• <b>NF-e Entrada</b> (NFeDistribuicaoDFe + Manifestação 210210): baixa resumos emitidos contra seu CNPJ, manifesta Ciência automaticamente e baixa o XML completo.<br>"
             "• <b>CT-e</b> (CTeDistribuicaoDFe): baixa XMLs completos de CT-e (emitidos ou tomados/vinculados ao seu CNPJ).<br>"
-            "• <b>NF-e Saída</b>: o DistDFe retorna NF-e de saída se o CNPJ constar em &lt;autXML&gt; (além de eventos CC-e/Cancelamento). Para NF-e de saída própria sem &lt;autXML&gt; (cStat 641), utilize a Aba 3 (Protocolo/Portal) ou Aba 4 (Organizador)."
+            "• <b>NF-e Saída</b>: o DistDFe retorna NF-e de saída se o CNPJ constar em &lt;autXML&gt; (além de eventos CC-e/Cancelamento). Para NF-e de saída própria sem &lt;autXML&gt; (cStat 641), utilize a Aba 3 (Protocolo/Portal) ou Aba 4 (Organizador).<br>"
+            "• <b>NFC-e de emissão própria (SP)</b>: baixada pelo SAE-NFC-e da SEFAZ-SP (listagem e download por chave), limitada aos últimos 100 dias."
         )
         lbl_info.setWordWrap(True)
         b_lay.addWidget(lbl_info)
@@ -323,6 +328,8 @@ class MainWindow(QMainWindow):
         self.chk_nfe.setChecked(True)
         self.chk_cte = QCheckBox("Baixar CT-e (CTeDistribuicaoDFe)")
         self.chk_cte.setChecked(True)
+        self.chk_nfce_sae = QCheckBox("Baixar NFC-e de emissão própria (SAE SEFAZ-SP, últimos 100 dias)")
+        self.chk_nfce_sae.setChecked(False)
         self.chk_manifest = QCheckBox("Manifestação Automática para liberar XML completo de NF-e Entrada (resNFe)")
         self.chk_manifest.setChecked(True)
 
@@ -343,6 +350,7 @@ class MainWindow(QMainWindow):
 
         g_lay.addWidget(self.chk_nfe)
         g_lay.addWidget(self.chk_cte)
+        g_lay.addWidget(self.chk_nfce_sae)
         g_lay.addWidget(self.chk_manifest)
         g_lay.addLayout(man_row)
         g_lay.addLayout(comp_row)
@@ -772,8 +780,10 @@ class MainWindow(QMainWindow):
         idx_est = self.cb_estrutura_pastas.findData(saved_est)
         if idx_est >= 0:
             self.cb_estrutura_pastas.setCurrentIndex(idx_est)
+        self.chk_nfce_sae.setChecked(self.storage.get_config("nfce_sae_ativo", "0") == "1")
 
     def _save_current_config(self) -> None:
+        self.storage.set_config("nfce_sae_ativo", "1" if self.chk_nfce_sae.isChecked() else "0")
         self.storage.set_config("last_pfx_path", self.ed_pfx.text().strip())
         self.storage.set_config("last_output_dir", self.ed_output.text().strip())
         self.storage.set_config("last_uf", self.cb_uf.currentText())
@@ -1098,8 +1108,8 @@ class MainWindow(QMainWindow):
         if not self.certificado:
             QMessageBox.warning(self, "Atenção", "Carregue um certificado digital A1 válido antes de iniciar.")
             return
-        if not (self.chk_nfe.isChecked() or self.chk_cte.isChecked()):
-            QMessageBox.warning(self, "Atenção", "Selecione pelo menos NF-e ou CT-e.")
+        if not self._algum_tipo_marcado():
+            QMessageBox.warning(self, "Atenção", "Selecione pelo menos NF-e, CT-e ou NFC-e.")
             return
         comp_set = self._parse_comp_filtro()
         if comp_set is None:
@@ -1114,13 +1124,27 @@ class MainWindow(QMainWindow):
         self._launch_download_worker([target], comp_set)
 
     def _on_start_download_all(self) -> None:
-        if not (self.chk_nfe.isChecked() or self.chk_cte.isChecked()):
-            QMessageBox.warning(self, "Atenção", "Selecione pelo menos NF-e ou CT-e.")
+        if not self._algum_tipo_marcado():
+            QMessageBox.warning(self, "Atenção", "Selecione pelo menos NF-e, CT-e ou NFC-e.")
             return
         comp_set = self._parse_comp_filtro()
         if comp_set is None:
             return
 
+        targets = self._carregar_targets_ativos()
+        if not targets:
+            return
+        self._launch_download_worker(targets, comp_set)
+
+    def _algum_tipo_marcado(self) -> bool:
+        return (
+            self.chk_nfe.isChecked()
+            or self.chk_cte.isChecked()
+            or self.chk_nfce_sae.isChecked()
+        )
+
+    def _carregar_targets_ativos(self) -> list[EmpresaTarget]:
+        """Monta os targets das empresas ativas; lista vazia se nada puder ser carregado."""
         empresas = self.storage.list_empresas(apenas_ativas=True)
         if not empresas:
             QMessageBox.warning(
@@ -1128,7 +1152,7 @@ class MainWindow(QMainWindow):
                 "Sem Empresas Ativas",
                 "Cadastre ao menos uma empresa ativa na aba '2. Empresas & Certificados'.",
             )
-            return
+            return []
 
         targets: list[EmpresaTarget] = []
         for emp in empresas:
@@ -1159,8 +1183,7 @@ class MainWindow(QMainWindow):
 
         if not targets:
             QMessageBox.warning(self, "Atenção", "Nenhuma empresa pôde ser carregada para o lote.")
-            return
-        self._launch_download_worker(targets, comp_set)
+        return targets
 
     def _launch_download_worker(self, targets: list[EmpresaTarget], comp_set: set[str]) -> None:
         self._save_current_config()
@@ -1169,6 +1192,12 @@ class MainWindow(QMainWindow):
         self.btn_start_dl.setEnabled(False)
         self.btn_start_all_dl.setEnabled(False)
         self.btn_stop_dl.setEnabled(True)
+
+        self._sae_targets = targets
+        self._parada_pedida = False
+        if not (self.chk_nfe.isChecked() or self.chk_cte.isChecked()):
+            self._launch_sae_worker()
+            return
 
         self.download_worker = DownloadWorker(
             targets=targets,
@@ -1188,19 +1217,37 @@ class MainWindow(QMainWindow):
         self.download_worker.finished_summary.connect(self._on_download_finished)
         self.download_worker.start()
 
+    def _launch_sae_worker(self) -> None:
+        self.sae_worker = NfceSaeWorker(
+            targets=self._sae_targets,
+            storage=self.storage,
+            output_dir=self.ed_output.text().strip() or str(DEFAULT_OUTPUT_DIR),
+            estrutura_pastas=str(self.cb_estrutura_pastas.currentData()),
+        )
+        self.sae_worker.log_msg.connect(self._append_log)
+        self.sae_worker.progress_info.connect(self.lbl_dl_progress.setText)
+        self.sae_worker.fila_atualizada.connect(self._refresh_documents_table)
+        self.sae_worker.finished_summary.connect(self._on_sae_finished)
+        self.sae_worker.start()
+
     def _on_stop_download(self) -> None:
-        if self.download_worker:
+        self._parada_pedida = True
+        if self.download_worker and self.download_worker.isRunning():
             self.download_worker.request_stop()
-            self.lbl_dl_progress.setText("Solicitando parada...")
+        if self.sae_worker and self.sae_worker.isRunning():
+            self.sae_worker.request_stop()
+        self.lbl_dl_progress.setText("Solicitando parada...")
 
     def _on_nsu_updated(self) -> None:
         self._refresh_nsu_labels()
         self._refresh_documents_table()
 
     def _on_download_finished(self, summary: dict) -> None:
-        self.btn_start_dl.setEnabled(True)
-        self.btn_start_all_dl.setEnabled(True)
-        self.btn_stop_dl.setEnabled(False)
+        chain_sae = self.chk_nfce_sae.isChecked() and not self._parada_pedida
+        if not chain_sae:
+            self.btn_start_dl.setEnabled(True)
+            self.btn_start_all_dl.setEnabled(True)
+            self.btn_stop_dl.setEnabled(False)
         self._refresh_nsu_labels()
         self._refresh_documents_table()
         msg = (
@@ -1210,6 +1257,24 @@ class MainWindow(QMainWindow):
             f"NFC-e Saída: {summary.get('NFCe_Saida', 0)} | CT-e: {summary.get('CTe', 0)} | "
             f"Eventos: {summary.get('Eventos', 0)} | Resumos: {summary.get('Resumos', 0)} | "
             f"Manifestações: {summary.get('Manifestacoes', 0)} | Erros: {summary.get('Erros', 0)}"
+        )
+        self._append_log("OK" if summary.get("Erros", 0) == 0 else "WARN", msg)
+        if chain_sae:
+            self._launch_sae_worker()
+
+    def _on_sae_finished(self, summary: dict) -> None:
+        self.btn_start_dl.setEnabled(True)
+        self.btn_start_all_dl.setEnabled(True)
+        self.btn_stop_dl.setEnabled(False)
+        self._refresh_documents_table()
+        msg = (
+            f"NFC-e via SAE finalizado ({summary.get('Empresas', 0)} empresa(s)) | "
+            f"Listadas: {summary.get('Listadas', 0)} | "
+            f"Enfileiradas: {summary.get('Enfileiradas', 0)} | "
+            f"Baixadas: {summary.get('NFCe_Saida', 0)} | "
+            f"Eventos: {summary.get('Eventos', 0)} | "
+            f"Fora do prazo: {summary.get('Fora_Prazo', 0)} | "
+            f"Erros: {summary.get('Erros', 0)}"
         )
         self._append_log("OK" if summary.get("Erros", 0) == 0 else "WARN", msg)
 
